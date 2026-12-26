@@ -1295,19 +1295,75 @@ function wire(c){
   c.on('data',m=>{if(conn===c)onData(m);});
   c.on('close',()=>{connected=false;net('🔴 Bağlantı koptu');});
 }
+function createPeerConfig(){
+  return {
+    host: '0.peerjs.com',
+    port: 443,
+    path: '/',
+    secure: true,
+    debug: 1,
+    config: {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.relay.metered.ca:80' }
+      ]
+    }
+  };
+}
+
 function start_(m,c){
   if(!window.Peer)return net('PeerJS yüklenemedi');
-  mode=m;code=c;me=m==='host'?0:1;loadChat();peer?.destroy();net('Bağlanıyor…');
-  peer=m==='host'?new Peer(PRE+code):new Peer();
+  mode=m;code=c;me=m==='host'?0:1;loadChat();peer?.destroy();conn=null;connected=false;
+  net('Bağlanıyor…');
+
+  const cfg=createPeerConfig();
+  let retryTimer=null, openedOnce=false;
+  peer=m==='host'?new Peer(PRE+code,cfg):new Peer(cfg);
+
   peer.on('open',()=>{
+    openedOnce=true;
+    clearTimeout(retryTimer);
     store.set('seker-son',{m,c,t:Date.now()});
     if(m==='host'){
-      if(!S){S=upgrade(store.get('seker-oyun-'+code)||level(store.get('seker-bolum')||1));S.names=[myName,''];uid=Math.max(uid,...S.board.map(x=>x.id+1));}
-      setScreen('game');if(bgmOn)startBGM();show(S);
-    }else wire(peer.connect(PRE+code,{reliable:true}));
+      if(!S){
+        S=upgrade(store.get('seker-oyun-'+code)||level(store.get('seker-bolum')||1));
+        S.names=[myName,''];
+        uid=Math.max(uid,...S.board.map(x=>x.id+1));
+      }
+      setScreen('game');
+      if(bgmOn)startBGM();
+      show(S);
+      net('⏳ Partner bekleniyor…');
+    }else{
+      net('⏳ Odaya bağlanılıyor…');
+      wire(peer.connect(PRE+code,{reliable:true}));
+    }
   });
+
+  peer.on('disconnected',()=>{
+    if(mode===null||!peer||peer.destroyed)return;
+    net('🔄 Sinyal yeniden bağlanıyor…');
+    try{peer.reconnect();}catch(_){}
+  });
+
   if(m==='host')peer.on('connection',x=>{conn?.close();wire(x);});
-  peer.on('error',e=>net('Bağlantı sorunu: '+e.type));
+
+  peer.on('error',e=>{
+    const t=e?.type||'unknown';
+    if(t==='network'||t==='server-error'||t==='socket-error'){
+      net(`⚠️ Ağ/sunucu hatası (${t}) — tekrar deneniyor…`);
+      if(!openedOnce&&!retryTimer&&mode!==null){
+        retryTimer=setTimeout(()=>{retryTimer=null;if(mode!==null)start_(m,c);},2500);
+      }
+    }else if(t==='peer-unavailable'){
+      net('⚠️ Oda bulunamadı veya partner henüz hazır değil');
+    }else if(t==='unavailable-id'){
+      net('⚠️ Bu oda kodu şu an kullanımda');
+    }else{
+      net('Bağlantı sorunu: '+t);
+    }
+  });
 }
 function needName(){if(myName)return false;toast('Önce adını yaz 💕');$('name').focus();return true;}
 $('create').onclick=()=>needName()||start_('host',Array.from({length:5},()=>'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[Math.random()*31|0]).join(''));
